@@ -94,8 +94,12 @@ Remember: Your goal is to help them find the perfect items and increase their ca
         """Detect what the customer wants to do"""
         message_lower = message.lower()
         
+        # Cart viewing intent - ADD THIS
+        if any(word in message_lower for word in ["cart", "basket", "bag", "what did i add", "show cart", "view cart", "my items"]):
+            return "view_cart"
+        
         # Purchase intent
-        if any(word in message_lower for word in ["buy", "purchase", "checkout", "cart", "order"]):
+        if any(word in message_lower for word in ["buy", "purchase", "checkout", "order"]):
             return "purchase_intent"
         
         # Browsing intent
@@ -116,6 +120,8 @@ Remember: Your goal is to help them find the perfect items and increase their ca
         
         else:
             return "general"
+        
+
     
     def _extract_suggestions(self, ai_response: str, intent: str) -> List[str]:
         """Extract actionable suggestions from AI response"""

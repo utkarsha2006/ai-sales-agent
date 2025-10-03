@@ -246,14 +246,6 @@ class Orchestrator(BaseAgent):
     ) -> Dict[str, Any]:
         """
         Synthesize final response from all agent results
-        
-        Args:
-            sales_response: Response from sales agent
-            worker_results: Results from worker agents
-            context: Original context
-            
-        Returns:
-            Complete synthesized response
         """
         # Base response from sales agent
         response = {
@@ -291,6 +283,13 @@ class Orchestrator(BaseAgent):
         if "payment" in worker_results:
             payment_data = worker_results["payment"]
             response["payment_result"] = payment_data
+
+        if context.get("session_id"):
+            from services.context_manager import ContextManager
+            context_manager = ContextManager()
+            cart_data = context_manager.get_cart(context["session_id"])
+            if cart_data.get("success"):
+                response["cart"] = cart_data
         
         # Add actions based on intent
         response["actions"] = self._determine_next_actions(
@@ -408,3 +407,119 @@ class Orchestrator(BaseAgent):
                 db.close()
         
         return await self.execute(context)
+    
+    async def execute(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Main orchestration method - routes to appropriate workflow
+        """
+        self._log("Orchestrating customer interaction...")
+        
+        try:
+            # Get customer message and context
+            message = context.get("message", "")
+            customer_id = context.get("customer_id")
+            session_id = context.get("session_id")
+            conversation_history = context.get("conversation_history", [])
+            
+            # Step 1: Sales agent analyzes intent
+            sales_response = await self.sales_agent.execute({
+                "message": message,
+                "customer_info": context.get("customer_info", {}),
+                "conversation_history": conversation_history
+            })
+            
+            intent = sales_response.get("intent")
+            required_agents = sales_response.get("requires_worker_agents", [])
+            
+            self._log(f"Intent detected: {intent}, Required agents: {required_agents}")
+            
+            # Step 2: Call required worker agents based on intent
+            worker_results = {}
+            
+            if intent == "browsing":
+                worker_results = await self._handle_browsing(context, required_agents)
+            
+            elif intent == "purchase_intent":
+                worker_results = await self._handle_purchase(context, required_agents)
+            
+            elif intent == "needs_help":
+                worker_results = await self._handle_help(context, required_agents)
+            
+            elif intent == "view_cart":
+                # Handle cart viewing - ADD THIS
+                if session_id:
+                    from services.context_manager import ContextManager
+                    context_manager = ContextManager()
+                    cart_data = context_manager.get_cart(session_id)
+                    
+                    if cart_data.get("success") and cart_data.get("cart_count", 0) > 0:
+                        # Update sales response to show cart
+                        items_text = f"You have {cart_data['cart_count']} items in your cart:\n"
+                        for item in cart_data.get("cart", []):
+                            items_text += f"• {item['name']} x{item['quantity']} - ${item['subtotal']}\n"
+                        items_text += f"\nSubtotal: ${cart_data.get('subtotal', 0)}"
+                        
+                        sales_response["response"] = items_text
+                    else:
+                        sales_response["response"] = "Your cart is empty. Would you like me to recommend some items?"
+            
+            # Step 3: Synthesize final response
+            final_response = await self._synthesize_response(
+                sales_response=sales_response,
+                worker_results=worker_results,
+                context=context
+            )
+            
+            return final_response
+            
+        except Exception as e:
+            self._log(f"Orchestration error: {e}", "ERROR")
+            import traceback
+            traceback.print_exc()
+            
+            return {
+                "success": False,
+                "response": "I'm having trouble processing that right now. Let me help you differently.",
+                "error": str(e)
+            }
+    
+
+    # Add to the Orchestrator class in backend/agents/orchestrator.py
+
+    async def handle_channel_conversation(
+        self,
+        message: str,
+        channel: str,
+        customer_id: int = None,
+        session_id: str = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        """
+        Handle conversation with channel-specific formatting
+        
+        Args:
+            message: Customer's message
+            channel: Channel name (web, whatsapp, instore, mobile)
+            customer_id: Customer ID
+            session_id: Session ID
+            **kwargs: Additional context
+            
+        Returns:
+            Channel-formatted response
+        """
+        # Get base AI response
+        ai_response = await self.handle_conversation(
+            message=message,
+            customer_id=customer_id,
+            session_id=session_id,
+            **kwargs
+        )
+        
+        # Get channel adapter
+        from services.channel_adapters import get_channel_adapter
+        adapter = get_channel_adapter(channel)
+        
+        # Format response for channel
+        formatted_response = adapter.format_message(ai_response)
+        
+        return formatted_response

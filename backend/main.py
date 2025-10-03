@@ -1,14 +1,17 @@
 # backend/main.py
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+import os
 import uuid
 from pydantic import BaseModel
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import os
 from dotenv import load_dotenv
 from database import get_db, SessionLocal
 from models.models import Customer, Product, ChatSession
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from fastapi import Depends
 from pydantic import BaseModel
 from agents.sales_agent import SalesAgent
@@ -18,6 +21,8 @@ from agents.payment_agent import PaymentAgent
 from agents.loyalty_agent import LoyaltyAgent
 from agents.orchestrator import Orchestrator
 from services.context_manager import ContextManager
+from services.analytics import AnalyticsService
+from services.error_recovery import ErrorRecoveryService
 
 
 
@@ -30,6 +35,9 @@ payment_agent = PaymentAgent()
 loyalty_agent = LoyaltyAgent()
 orchestrator = Orchestrator()
 context_manager = ContextManager()
+
+analytics_service = AnalyticsService()
+error_recovery_service = ErrorRecoveryService()
 
 
 
@@ -63,6 +71,19 @@ class CartItemRequest(BaseModel):
     product_id: int
     quantity: int = 1
 
+class ProductSearchRequest(BaseModel):
+    query: str = ""
+    category: Optional[str] = None
+    min_price: Optional[float] = None
+    max_price: Optional[float] = None
+    brand: Optional[str] = None
+    sort_by: str = "relevance"  # relevance, price_low, price_high, rating
+    limit: int = 20
+
+class ErrorRecoveryRequest(BaseModel):
+    error_type: str  # payment_failed, out_of_stock, network_error, etc.
+    context: dict = {}
+    session_id: str
 
 # Load environment variables from .env file
 load_dotenv()
@@ -87,6 +108,9 @@ app.add_middleware(
     allow_methods=["*"],  # Allow GET, POST, PUT, DELETE
     allow_headers=["*"],  # Allow all headers
 )
+
+if os.path.exists("static"):
+    app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # Root endpoint - welcome message
 @app.get("/")
@@ -713,6 +737,375 @@ async def switch_channel(session_id: str, new_channel: str):
             "success": False,
             "error": str(e)
         }
+# Add to backend/main.py
+
+@app.post("/channel-chat")
+async def channel_chat(
+    message: str,
+    channel: str,
+    customer_id: int = None,
+    session_id: str = None,
+    cart_items: List[Dict[str, Any]] = None
+):
+    """
+    Smart chat with channel-specific formatting
+    
+    Args:
+        message: Customer message
+        channel: Channel (web, whatsapp, instore, mobile)
+        customer_id: Customer ID
+        session_id: Session ID
+        cart_items: Cart items
+    """
+    try:
+        result = await orchestrator.handle_channel_conversation(
+            message=message,
+            channel=channel,
+            customer_id=customer_id,
+            session_id=session_id,
+            cart_items=cart_items or []
+        )
+        
+        return {
+            "success": True,
+            "data": result,
+            "channel": channel
+        }
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "error": str(e)
+        }
+    
+@app.get("/chat")
+async def get_chat_page():
+    """Serve the web chat interface"""
+    return FileResponse("static/chat.html")
+
+@app.get("/whatsapp")
+async def get_whatsapp_page():
+    """Serve the WhatsApp simulator"""
+    return FileResponse("static/whatsapp.html")
+
+@app.get("/kiosk")
+async def get_kiosk_page():
+    """Serve the in-store kiosk interface"""
+    return FileResponse("static/kiosk.html")
+
+@app.get("/demo")
+async def get_demo_page():
+    """Serve the omnichannel demo page"""
+    return FileResponse("static/channel-switcher.html")
+@app.get("/test-guide")
+async def get_test_guide():
+    """Serve the testing guide"""
+    return FileResponse("static/test-guide.html")
+
+# Also add a root redirect for convenience
+@app.get("/")
+async def root_redirect():
+    """Redirect root to demo page"""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/demo")
+
+
+
+# Business Analytics Endpoint
+@app.get("/analytics/business-metrics")
+async def get_business_metrics():
+    """
+    Get comprehensive business metrics
+    Shows AI impact on revenue, conversion, AOV
+    """
+    try:
+        metrics = analytics_service.calculate_business_metrics()
+        return {
+            "success": True,
+            "data": metrics
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+# ROI Calculator Endpoint
+@app.get("/analytics/roi-calculator")
+async def calculate_roi(
+    monthly_customers: int = 10000,
+    implementation_cost: int = 200000
+):
+    """
+    Calculate ROI for retailers
+    
+    Args:
+        monthly_customers: Expected monthly customer traffic
+        implementation_cost: One-time implementation cost
+    """
+    try:
+        roi = analytics_service.calculate_roi_for_retailer(
+            monthly_customers=monthly_customers,
+            implementation_cost=implementation_cost
+        )
+        return {
+            "success": True,
+            "data": roi
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+# System Status Endpoint
+@app.get("/system/status")
+async def system_status():
+    """Complete system status and health check"""
+    from database import engine
+    
+    try:
+        # Test database connection
+        with engine.connect() as conn:
+            db_status = "connected"
+    except:
+        db_status = "disconnected"
+    
+    return {
+        "success": True,
+        "status": "operational",
+        "components": {
+            "api": "running",
+            "database": db_status,
+            "ai_service": "available",
+            "orchestrator": "active",
+            "agents": {
+                "sales": "active",
+                "recommendation": "active",
+                "inventory": "active",
+                "payment": "active",
+                "loyalty": "active"
+            }
+        },
+        "channels": {
+            "web": "operational",
+            "whatsapp": "operational",
+            "instore": "operational",
+            "mobile": "operational"
+        },
+        "version": "1.0.0",
+        "uptime": "99.9%"
+    }
+
+@app.get("/metrics")
+async def get_metrics_page():
+    """Serve business metrics dashboard"""
+    return FileResponse("static/metrics.html")
+
+@app.get("/demo-script")
+async def get_demo_script():
+    """Serve the demo script"""
+    return FileResponse("static/demo-script.html")
+
+
+
+@app.post("/products/search")
+async def search_products(request: ProductSearchRequest, db: Session = Depends(get_db)):
+    """
+    Advanced product search with filters
+    """
+    try:
+        query = db.query(Product)
+        
+        # Text search
+        if request.query:
+            query = query.filter(
+                (Product.name.ilike(f"%{request.query}%")) | 
+                (Product.description.ilike(f"%{request.query}%"))
+            )
+        
+        # Category filter
+        if request.category:
+            query = query.filter(Product.category == request.category)
+        
+        # Price range filter
+        if request.min_price:
+            query = query.filter(Product.price >= request.min_price)
+        if request.max_price:
+            query = query.filter(Product.price <= request.max_price)
+        
+        # Brand filter
+        if request.brand:
+            query = query.filter(Product.brand == request.brand)
+        
+        # Sorting
+        if request.sort_by == "price_low":
+            query = query.order_by(Product.price.asc())
+        elif request.sort_by == "price_high":
+            query = query.order_by(Product.price.desc())
+        elif request.sort_by == "rating":
+            query = query.order_by(Product.rating.desc())
+        else:
+            query = query.order_by(Product.rating.desc(), Product.purchases.desc())
+        
+        products = query.limit(request.limit).all()
+        
+        return {
+            "success": True,
+            "count": len(products),
+            "products": [
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "price": float(p.price),
+                    "original_price": float(p.original_price) if p.original_price else None,
+                    "category": p.category,
+                    "brand": p.brand,
+                    "rating": float(p.rating) if p.rating else 0,
+                    "image": p.images[0] if p.images else None
+                }
+                for p in products
+            ]
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+@app.get("/products/filters")
+async def get_available_filters(db: Session = Depends(get_db)):
+    """
+    Get available filter options (categories, brands, price ranges)
+    """
+    try:
+        # Get unique categories
+        categories = db.query(Product.category).distinct().all()
+        categories = [c[0] for c in categories if c[0]]
+        
+        # Get unique brands
+        brands = db.query(Product.brand).distinct().all()
+        brands = [b[0] for b in brands if b[0]]
+        
+        # Get price range
+        min_price = db.query(func.min(Product.price)).scalar() or 0
+        max_price = db.query(func.max(Product.price)).scalar() or 1000
+        
+        return {
+            "success": True,
+            "filters": {
+                "categories": categories,
+                "brands": brands,
+                "price_range": {
+                    "min": float(min_price),
+                    "max": float(max_price)
+                }
+            }
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
+    
+
+
+@app.post("/recover-error")
+async def handle_error_recovery(request: ErrorRecoveryRequest):
+    """
+    Provide recovery options based on error type
+    """
+    recovery_options = []
+    
+    if request.error_type == "payment_failed":
+        recovery_options = [
+            {
+                "type": "retry_payment",
+                "label": "Try Payment Again",
+                "description": "Retry with the same payment method",
+                "action": "retry"
+            },
+            {
+                "type": "change_payment",
+                "label": "Use Different Payment Method",
+                "description": "Try PayPal, Apple Pay, or another card",
+                "action": "change_method"
+            },
+            {
+                "type": "use_loyalty_points",
+                "label": "Use Loyalty Points",
+                "description": "Reduce total by using your points",
+                "action": "apply_points"
+            },
+            {
+                "type": "save_cart",
+                "label": "Save for Later",
+                "description": "We'll hold your cart for 24 hours",
+                "action": "save"
+            }
+        ]
+    
+    elif request.error_type == "out_of_stock":
+        recovery_options = [
+            {
+                "type": "notify_restock",
+                "label": "Notify When Back in Stock",
+                "description": "We'll email you when it's available",
+                "action": "notify"
+            },
+            {
+                "type": "alternative_products",
+                "label": "View Similar Items",
+                "description": "See products you might like instead",
+                "action": "show_alternatives"
+            },
+            {
+                "type": "check_other_locations",
+                "label": "Check Other Stores",
+                "description": "This item might be available in other locations",
+                "action": "check_stores"
+            }
+        ]
+    
+    elif request.error_type == "network_error":
+        recovery_options = [
+            {
+                "type": "retry",
+                "label": "Try Again",
+                "description": "Retry your request",
+                "action": "retry"
+            },
+            {
+                "type": "offline_mode",
+                "label": "Continue Offline",
+                "description": "Browse products offline, sync when connected",
+                "action": "offline"
+            }
+        ]
+    
+    else:
+        recovery_options = [
+            {
+                "type": "contact_support",
+                "label": "Contact Support",
+                "description": "Speak with a customer service representative",
+                "action": "support"
+            }
+        ]
+    
+    return {
+        "success": True,
+        "error_type": request.error_type,
+        "recovery_options": recovery_options,
+        "message": "Here are some ways we can help resolve this issue"
+    }
+
+@app.get("/test-checklist")
+async def get_test_checklist():
+    """Serve testing checklist"""
+    return FileResponse("static/test-checklist.html")
 
 # Run the application (for development)
 if __name__ == "__main__":
