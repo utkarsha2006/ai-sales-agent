@@ -1,3 +1,7 @@
 backen/.env
 clean-repo/
 backend/ai_sales_agent.db
+
+frontend/node_modules/
+frontend/build/
+frontend/.env
